@@ -133,12 +133,10 @@ class Terminal:
     RED, MAGENTA, ORANGE, GREY = "\033[31m", "\033[35m", "\033[38;5;208m", "\033[38;5;244m"
     MASCOT = (" █▜██▜", " ▜███▛", "▝▝▝ ▝▝")
     FILE_TOOLS = ("read", "replace", "insert", "delete")
-    STREAM_IDLE, STREAM_THINKING, STREAM_TEXT, STREAM_BREAK = 0, 1, 2, 3
     CALL_CHARS, ECHO_CHARS, RESULT_CHARS, PATH_CHARS = 500, 500, 300, 40
 
     def __init__(self):
-        self.stream_state = self.STREAM_IDLE
-        self.bold, self.word, self.column = False, "", 2
+        self.bold, self.word, self.column = False, "", 0
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(errors="replace")
@@ -183,14 +181,16 @@ class Terminal:
 
     def stream(self, event):
         kind, item = event.get("type"), (event.get("item") or {}).get("type")
+        if kind == "response.output_text.delta" and self.column == 0:
+            self.write("\n" + self.paint("● "))
+            self.column = 2
         if kind == "response.output_text.delta":
-            self.stream_to(self.STREAM_TEXT, "\n" + self.paint("● "))
             self.write(self.emphasis(self.wrap(str(event.get("delta", "")))))
         elif kind == "response.output_item.added" and item == "reasoning":
-            self.stream_to(self.STREAM_THINKING, "\n" + self.paint("● thinking", self.MAGENTA))
+            self.end_stream()
+            self.write("\n" + self.paint("● thinking", self.MAGENTA))
         elif kind in ("response.output_item.added", "response.output_item.done") and item == "message":
-            if self.stream_state == self.STREAM_TEXT:
-                self.stream_state = self.STREAM_BREAK
+            self.end_stream()
 
     def emphasis(self, text):
         out = ""
@@ -212,10 +212,10 @@ class Terminal:
             out, self.column = out + token, self.column + width
         return out
 
-    def stream_to(self, state, text):
-        if self.stream_state != state:
-            self.write(self.emphasis(self.wrap("", True)) + text)
-            self.stream_state, self.bold, self.column = state, False, 2
+    def end_stream(self, line=""):
+        if self.column:
+            self.write(self.emphasis(self.wrap("", True)) + line)
+        self.bold, self.word, self.column = False, "", 0
 
     def tool_call(self, name, args):
         colour = self.ORANGE if name in self.FILE_TOOLS else self.BLUE
@@ -761,7 +761,7 @@ class Files:
 
 class Client:
     ANTHROPIC_VERSION, MAX_TOKENS, CONNECT_TIMEOUT, WRITE_BUF_LIMIT = "2023-06-01", 64000, 20.0, 1048576
-    BACKOFF, RETRY_BUDGET = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0), 600
+    BACKOFF = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
 
     def __init__(self, url, auth=None):
         self.url, self.wire = url, url.rsplit("/", 1)[-1]
@@ -775,25 +775,21 @@ class Client:
 
     def respond(self, body):
         attempt = 0
-        start = time.monotonic()
         while True:
             attempt = attempt + 1
             try:
                 return self._attempt(body)
             except Exception as err:
-                if not getattr(err, "retry", False):
+                if not getattr(err, "retry", False) or attempt > len(self.BACKOFF):
                     raise
-                failing = time.monotonic() - start
-                delay = self.BACKOFF[min(attempt, len(self.BACKOFF)) - 1]
-                if failing + delay > self.RETRY_BUDGET:
-                    raise self._api_error("gave up after %.0fs of failed attempts: %s" % (failing, err))
+                delay = self.BACKOFF[attempt - 1]
                 terminal.warn("%s; retrying in %.0fs (attempt %s)" % (err, delay, attempt + 1))
                 time.sleep(delay)
 
     def _attempt(self, body):
         if self.wire == "completions":
             body = self._chat_request(body)
-            texts, slots, order = [], {}, []
+            texts, slots, order, thinking = [], {}, [], False
         elif self.wire == "messages":
             body, blocks = self._messages_request(body), []
         for event in self._events(body):
@@ -830,6 +826,10 @@ class Client:
                             output.append({"type": "function_call", "call_id": slot["call_id"] or "call_%s" % index,
                                            "name": slot["name"], "arguments": slot["arguments"] or "{}"})
                     return {"output": output, "status": "completed"}
+                if kind == "response.output_item.added":
+                    if thinking:
+                        continue
+                    thinking = True
                 texts.append(event.get("delta", ""))
                 terminal.stream(event)
                 continue
@@ -905,21 +905,19 @@ class Client:
         if not choices:
             return []
         choice, delta = choices[0], (choices[0].get("delta") or {})
-        if choice.get("finish_reason"):
-            return [{"type": "chat.done", "response": dict(chunk)}]
         events = []
         for index, call in enumerate(delta.get("tool_calls") or []):
             function = call.get("function") or {}
             if function.get("name") or function.get("arguments"):
                 events.append({"type": "chat.tool", "index": index, "call_id": call.get("id") or "",
                                "name": function.get("name") or "", "arguments": function.get("arguments") or ""})
-        if events:
-            return events
         if delta.get("content"):
-            return [{"type": "response.output_text.delta", "delta": delta["content"]}]
+            events.append({"type": "response.output_text.delta", "delta": delta["content"]})
         if delta.get("reasoning") or delta.get("reasoning_content"):
-            return [{"type": "response.output_item.added", "item": {"type": "reasoning"}}]
-        return []
+            events.append({"type": "response.output_item.added", "item": {"type": "reasoning"}})
+        if choice.get("finish_reason"):
+            events.append({"type": "chat.done", "response": dict(chunk)})
+        return events
 
     def _slot(self, slots, order, event):
         slot = slots.get(event["index"])
@@ -1007,7 +1005,6 @@ class Client:
 
 
 class Agent:
-    CONTINUATIONS = 5
     SYSTEM_PROMPT = """\
 You are a concise coding agent working directly on the user's machine.
 Environment: {system}. Working directory: {cwd}.
@@ -1033,24 +1030,13 @@ Memories:
     def run_turn(self, text):
         self._answer_open_calls("error: interrupted by user")
         self._say("user", text)
-        continuations = 0
         while True:
             response = self._complete()
             calls = self._record(response.get("output") or [])
-            if calls:
-                continuations = 0
-                for call in calls:
-                    self._run_call(call)
-                continue
-            if response.get("status") != "incomplete":
+            if not calls:
                 return
-            reason = (response.get("incomplete_details") or {}).get("reason", "no reason given")
-            continuations = continuations + 1
-            if continuations > self.CONTINUATIONS:
-                terminal.warn("stopped early: %s (already continued %s times)" % (reason, self.CONTINUATIONS))
-                return
-            terminal.warn("response cut off (%s); continuing (%s/%s) …" % (reason, continuations, self.CONTINUATIONS))
-            self._say("user", "Continue. Pick up exactly where you stopped.")
+            for call in calls:
+                self._run_call(call)
 
     def _say(self, role, text):
         kind = "input_text" if role == "user" else "output_text"
@@ -1070,7 +1056,7 @@ Memories:
         try:
             return self.client.respond(body)
         finally:
-            terminal.stream_to(terminal.STREAM_IDLE, "\n")
+            terminal.end_stream("\n")
 
     def _record(self, output):
         calls = []
