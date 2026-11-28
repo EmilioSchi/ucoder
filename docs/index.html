@@ -122,6 +122,8 @@ h1 span { color: var(--mascot); }
 .size { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .arrow { color: var(--muted); font-family: var(--mono); }
 .links { display: flex; gap: 20px; margin-top: 24px; font-size: 13px; color: var(--muted); }
+.links a { display: inline-flex; align-items: center; gap: 6px; }
+.links svg { flex: none; width: 14px; height: 14px; fill: currentColor; }
 
 .source { display: flex; flex-direction: column; min-width: 0; background: var(--code-bg); }
 .bar { display: flex; align-items: baseline; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--rule); font-size: 13px; }
@@ -172,14 +174,14 @@ h1 span { color: var(--mascot); }
       <section class="downloads">
         <header>
           <h2>Download</h2>
-          <a href="https://github.com/EmilioSchi/ucoder/releases/tag/coder-binary-05-11-2026">Released 5 November 2026 ↗</a>
+          <a href="https://github.com/EmilioSchi/ucoder/releases/tag/ucoder-binary-28-11-2026">Released 28 November 2026 ↗</a>
         </header>
         <div id="platforms"></div>
       </section>
       <nav class="links">
-        <a href="https://github.com/EmilioSchi/ucoder">GitHub</a>
-        <a href="https://github.com/EmilioSchi/ucoder/releases">All releases</a>
-        <a href="https://github.com/EmilioSchi/ucoder/blob/main/LICENSE">License</a>
+        <a href="https://github.com/EmilioSchi/ucoder"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>GitHub</a>
+        <a href="https://github.com/EmilioSchi/ucoder/releases"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 7.775V2.75C1 1.784 1.784 1 2.75 1h5.025c.464 0 .91.184 1.238.513l6.25 6.25a1.75 1.75 0 0 1 0 2.474l-5.026 5.026a1.75 1.75 0 0 1-2.474 0l-6.25-6.25A1.752 1.752 0 0 1 1 7.775Zm1.5 0c0 .066.026.13.073.177l6.25 6.25a.25.25 0 0 0 .354 0l5.025-5.025a.25.25 0 0 0 0-.354l-6.25-6.25a.25.25 0 0 0-.177-.073H2.75a.25.25 0 0 0-.25.25ZM6 5a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z"/></svg>All releases</a>
+        <a href="https://github.com/EmilioSchi/ucoder/blob/main/LICENSE"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.75.75V2h.985c.304 0 .603.08.867.231l1.29.736c.038.022.08.033.124.033h2.234a.75.75 0 0 1 0 1.5h-.427l2.111 4.692a.75.75 0 0 1-.154.838l-.53-.53.529.531-.001.002-.002.002-.006.006-.006.005-.01.01-.045.04c-.21.176-.441.327-.686.45C14.556 10.78 13.88 11 13 11a4.498 4.498 0 0 1-2.023-.454 3.544 3.544 0 0 1-.686-.45l-.045-.04-.016-.015-.006-.006-.004-.004v-.001a.75.75 0 0 1-.154-.838L12.178 4.5h-.162c-.305 0-.604-.079-.868-.231l-1.29-.736a.245.245 0 0 0-.124-.033H8.75V13h2.5a.75.75 0 0 1 0 1.5h-6.5a.75.75 0 0 1 0-1.5h2.5V3.5h-.984a.245.245 0 0 0-.124.033l-1.289.737c-.265.15-.564.23-.869.23h-.162l2.112 4.692a.75.75 0 0 1-.154.838l-.53-.53.529.531-.001.002-.002.002-.006.006-.016.015-.045.04c-.21.176-.441.327-.686.45C4.556 10.78 3.88 11 3 11a4.498 4.498 0 0 1-2.023-.454 3.544 3.544 0 0 1-.686-.45l-.045-.04-.016-.015-.006-.006-.004-.004v-.001a.75.75 0 0 1-.154-.838L2.178 4.5H1.75a.75.75 0 0 1 0-1.5h2.234a.249.249 0 0 0 .125-.033l1.288-.737c.265-.15.564-.23.869-.23h.984V.75a.75.75 0 0 1 1.5 0Zm2.945 8.477c.285.135.718.273 1.305.273s1.02-.138 1.305-.273L13 6.327Zm-10 0c.285.135.718.273 1.305.273s1.02-.138 1.305-.273L3 6.327Z"/></svg>License</a>
       </nav>
     </div>
   </section>
@@ -189,15 +191,15 @@ h1 span { color: var(--mascot); }
   </section>
 </main>
 <script>
-const DOWNLOAD = "https://github.com/EmilioSchi/ucoder/releases/download/coder-binary-05-11-2026/";
+const DOWNLOAD = "https://github.com/EmilioSchi/ucoder/releases/download/ucoder-binary-28-11-2026/";
 const SOURCE = "https://raw.githubusercontent.com/EmilioSchi/ucoder/main/ucoder.py";
 const PLATFORMS = [
-  ["macos", "macOS", [["Apple Silicon", "ucoder-macos-aarch64", 2178008], ["Intel", "ucoder-macos-x86_64", 4813600]]],
-  ["linux", "Linux", [["x86_64", "ucoder-linux-x86_64", 2881544], ["ARM64", "ucoder-linux-aarch64", 2648328],
-                      ["x86 32-bit", "ucoder-linux-i386", 2866116], ["ARMv7", "ucoder-linux-armhf", 2582972],
-                      ["RISC-V 64", "ucoder-linux-riscv64", 2282288]]],
-  ["windows", "Windows", [["x64", "ucoder-windows-x86_64.exe", 2634752], ["ARM64", "ucoder-windows-aarch64.exe", 2542592],
-                          ["x86 32-bit", "ucoder-windows-i386.exe", 2285568], ["ARMv7", "ucoder-windows-armv7.exe", 2092544]]],
+  ["macos", "macOS", [["Apple Silicon", "ucoder-macos-aarch64", 2178008], ["Intel", "ucoder-macos-x86_64", 2492992]]],
+  ["linux", "Linux", [["x86_64", "ucoder-linux-x86_64", 2878440], ["ARM64", "ucoder-linux-aarch64", 2646408],
+                      ["x86 32-bit", "ucoder-linux-i386", 2863268], ["ARMv7", "ucoder-linux-armhf", 2580108],
+                      ["RISC-V 64", "ucoder-linux-riscv64", 2280288]]],
+  ["windows", "Windows", [["x64", "ucoder-windows-x86_64.exe", 2631680], ["ARM64", "ucoder-windows-aarch64.exe", 2540032],
+                          ["x86 32-bit", "ucoder-windows-i386.exe", 2283008], ["ARMv7", "ucoder-windows-armv7.exe", 2089472]]],
 ];
 const KEYWORDS = new Set("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(" "));
 const CONSTANTS = new Set(["True", "False", "None"]);
