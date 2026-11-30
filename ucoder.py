@@ -158,14 +158,10 @@ class Terminal:
         self.line("● " + self.explain(err), self.RED)
 
     def explain(self, err):
-        if type(err) in (str, Exception):
-            return str(err)
-        return "%s: %s" % (type(err).__name__, err)
+        return str(err) if type(err) in (str, Exception) else "%s: %s" % (type(err).__name__, err)
 
     def clip(self, text, limit, suffix="…"):
-        if len(text) <= limit:
-            return text
-        return text[:limit - len(suffix)].rstrip("\n") + suffix
+        return text if len(text) <= limit else text[:limit - len(suffix)].rstrip("\n") + suffix
 
     def clip_path(self, path):
         return path if len(path) <= self.PATH_CHARS else path[:self.PATH_CHARS // 2] + "…" + path[1 - self.PATH_CHARS // 2:]
@@ -381,7 +377,6 @@ class JsonObject(dict):
 
 class Shell:
     MAX_RUN_OUTPUT = 256 * 1048576
-    OVERFLOW = "its output passed %s MB" % (MAX_RUN_OUTPUT // 1048576)
 
     def __init__(self, cwd):
         self.cwd = os.path.abspath(cwd)
@@ -396,10 +391,8 @@ class Shell:
                 raise Exception("cwd is not a directory: %s" % path)
             self.cwd = path
         finished = self._reap()
-        if args.flag("background"):
-            result, self.status = self._spawn(cmd), "Running in the background"
-        else:
-            result = self._foreground(cmd, args.positive_int("timeout", TIMEOUT))
+        result, self.status = ((self._spawn(cmd), "Running in the background") if args.flag("background")
+                              else (self._foreground(cmd, args.positive_int("timeout", TIMEOUT)), None))
         return "\n\n".join([result] + finished + self._reap())
 
     def close(self):
@@ -419,7 +412,7 @@ class Shell:
                     if time.monotonic() - start >= timeout:
                         killed = "killed after %ss" % timeout
                     elif os.path.getsize(log) > self.MAX_RUN_OUTPUT:
-                        killed = "killed: " + self.OVERFLOW
+                        killed = "killed: its output passed %s MB" % (self.MAX_RUN_OUTPUT // 1048576)
                     else:
                         time.sleep(0.05)
                 self._kill(proc)
@@ -460,12 +453,9 @@ class Shell:
             if code is None:
                 continue
             del self.spawned[pid]
-            if overflow:
-                status = "was killed: " + self.OVERFLOW
-            elif code < 0:
-                status = "was killed by signal %s" % -code
-            else:
-                status = "exited with code %s" % code
+            status = ("was killed: its output passed %s MB" % (self.MAX_RUN_OUTPUT // 1048576) if overflow
+                      else "was killed by signal %s" % -code if code < 0
+                      else "exited with code %s" % code)
             lines.append("background pid %s %s; output in %s" % (pid, status, log))
         return lines
 
@@ -473,10 +463,8 @@ class Shell:
     def _kill(self, proc):
         if proc.poll() is not None:
             return
-        if WINDOWS:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
+        (subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True) if WINDOWS
+         else os.killpg(proc.pid, signal.SIGKILL))
         proc.wait(timeout=5)
 
     @guard
@@ -556,7 +544,6 @@ class TextFile:
 
 class LineIds:
     ID_LENGTH, ID_ALPHABET = 4, string.digits + string.ascii_lowercase
-    SID = re.compile("[0-9a-z]{%d}" % ID_LENGTH)
 
     def __init__(self):
         self.ids = []
@@ -593,7 +580,7 @@ class LineIds:
             return len(self.ids) - 1
         if anchor in self.ids:
             return self.ids.index(anchor)
-        if not self.SID.fullmatch(anchor):
+        if not re.fullmatch("[0-9a-z]{%d}" % self.ID_LENGTH, anchor):
             raise Exception("invalid anchor '%s'; copy an id from read output (for example '7qx2')" % text.strip())
         raise Exception("line id '%s' is not in %s: its line was changed or deleted, or the id comes from another file. "
                         "Read %s with ids=true for current ids." % (anchor, path, path))
@@ -644,8 +631,6 @@ class LineIds:
 
 class Files:
     MAX_READ_CHARS, MAX_DIFF_CHARS, TRACKED_LINES, ID_FORMAT = 24_000, 12_000, 200_000, "'<id>|<content>'"
-    READ_CLIPPED = "\n... (truncated: the file is too large to show at once; page through the rest with read offset/limit)"
-    DIFF_CLIPPED = "\n... (diff truncated)"
 
     def __init__(self, shell):
         self.shell = shell
@@ -669,7 +654,9 @@ class Files:
         if offset > 0 or end < total:
             parts.append("Showing lines %s-%s of %s total lines." % (offset + 1, end, total))
         body = "\n".join(file.rows(ids.ids, offset + 1, end) if show_ids else file.lines[offset:end])
-        parts.append(terminal.clip(body, self.MAX_READ_CHARS, self.READ_CLIPPED))
+        parts.append(terminal.clip(body, self.MAX_READ_CHARS,
+                                   "\n... (truncated: the file is too large to show at once; "
+                                   "page through the rest with read offset/limit)"))
         return "\n".join(parts)
 
     def edit(self, action, args):
@@ -723,9 +710,7 @@ class Files:
         return at, at, new, self._lines_message("Inserted", at + 1, at + len(new))
 
     def _lines_message(self, verb, first, last):
-        if first == last:
-            return "%s line %s." % (verb, first)
-        return "%s lines %s-%s." % (verb, first, last)
+        return "%s line %s." % (verb, first) if first == last else "%s lines %s-%s." % (verb, first, last)
 
     def _new_lines(self, args):
         content = args.get("content")
@@ -756,7 +741,7 @@ class Files:
     def _unified_diff(self, path, before, after):
         diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(),
                                               fromfile="a/%s" % path, tofile="b/%s" % path, lineterm=""))
-        return terminal.clip(diff, self.MAX_DIFF_CHARS, self.DIFF_CLIPPED)
+        return terminal.clip(diff, self.MAX_DIFF_CHARS, "\n... (diff truncated)")
 
 
 class Client:
@@ -1080,11 +1065,8 @@ Memories:
         args = JsonObject.parse(call["arguments"])
         terminal.tool_call(call["name"], args or JsonObject())
         self.shell.status = None
-        if args is None:
-            result = "error: the arguments are not a JSON object: %r. Call the tool again with valid JSON." % (
-                call["arguments"][:200])
-        else:
-            result = self._run_tool(call["name"], args)
+        result = ("error: the arguments are not a JSON object: %r. Call the tool again with valid JSON."
+                  % call["arguments"][:200] if args is None else self._run_tool(call["name"], args))
         shown = [self.shell.status or result]
         if call["name"] == "memory" and not result.startswith("error:"):
             lines = result.split("\n")
