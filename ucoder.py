@@ -391,8 +391,11 @@ class Shell:
                 raise Exception("cwd is not a directory: %s" % path)
             self.cwd = path
         finished = self._reap()
-        result, self.status = ((self._spawn(cmd), "Running in the background") if args.flag("background")
-                              else (self._foreground(cmd, args.positive_int("timeout", TIMEOUT)), None))
+        if args.flag("background"):
+            result, self.status = self._spawn(cmd), "Running in the background"
+        else:
+            self.status = None
+            result = self._foreground(cmd, args.positive_int("timeout", TIMEOUT))
         return "\n\n".join([result] + finished + self._reap())
 
     def close(self):
