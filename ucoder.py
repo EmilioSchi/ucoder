@@ -745,31 +745,17 @@ class Files:
 
 
 class Client:
-    ANTHROPIC_VERSION, MAX_TOKENS, CONNECT_TIMEOUT, WRITE_BUF_LIMIT = "2023-06-01", 64000, 20.0, 1048576
-    BACKOFF = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
+    ANTHROPIC_VERSION, MAX_TOKENS, CONNECT_TIMEOUT = "2023-06-01", 64000, 20.0
 
     def __init__(self, url, auth=None):
         self.url, self.wire = url, url.rsplit("/", 1)[-1]
         scheme, _, rest = url.partition("://")
         self.host, _, self.path = rest.partition("/")
         self.connection = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
-        self.headers = {"Content-Type": "application/json", "Accept": "text/event-stream", "User-Agent": "ucoder"}
+        self.headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         self.headers.update(auth or {})
         if self.wire == "messages":
             self.headers["anthropic-version"] = self.ANTHROPIC_VERSION
-
-    def respond(self, body):
-        attempt = 0
-        while True:
-            attempt = attempt + 1
-            try:
-                return self._attempt(body)
-            except Exception as err:
-                if not getattr(err, "retry", False) or attempt > len(self.BACKOFF):
-                    raise
-                delay = self.BACKOFF[attempt - 1]
-                terminal.warn("%s; retrying in %.0fs (attempt %s)" % (err, delay, attempt + 1))
-                time.sleep(delay)
 
     def _attempt(self, body):
         if self.wire == "completions":
@@ -792,11 +778,11 @@ class Client:
                     if "text" in event["delta"]:
                         terminal.stream({"type": "response.output_text.delta", "delta": event["delta"]["text"]})
                 elif kind == "message_delta" and event["delta"].get("stop_reason") == "refusal":
-                    raise self._api_error("the model declined the request (stop_reason: refusal)")
+                    raise Exception("the model declined the request (stop_reason: refusal)")
                 elif kind == "message_stop":
                     return self._messages_output(blocks)
                 elif kind == "error":
-                    raise self._api_error(self._describe(event), retry=True)
+                    raise Exception(str(event))
                 continue
             if self.wire == "completions":
                 if kind == "chat.tool":
@@ -810,7 +796,7 @@ class Client:
                         if slot["name"] or slot["arguments"]:
                             output.append({"type": "function_call", "call_id": slot["call_id"] or "call_%s" % index,
                                            "name": slot["name"], "arguments": slot["arguments"] or "{}"})
-                    return {"output": output, "status": "completed"}
+                    return {"output": output}
                 if kind == "response.output_item.added":
                     if thinking:
                         continue
@@ -818,14 +804,14 @@ class Client:
                 texts.append(event.get("delta", ""))
                 terminal.stream(event)
                 continue
-            if kind in ("response.completed", "response.incomplete"):
+            if kind == "response.completed":
                 return event["response"]
             if kind == "response.failed":
-                raise self._api_error(self._describe(event["response"].get("error")))
+                raise Exception(str(event["response"].get("error")))
             if kind == "error":
-                raise self._api_error(self._describe(event))
+                raise Exception(str(event))
             terminal.stream(event)
-        raise self._api_error("the stream ended before the response completed", retry=True)
+        raise Exception("the stream ended before the response completed")
 
     def _events(self, body):
         connection = self.connection(self.host, timeout=self.CONNECT_TIMEOUT)
@@ -835,22 +821,16 @@ class Client:
             response = connection.getresponse()
         except (OSError, http.client.HTTPException) as err:
             connection.close()
-            refused = type(err).__name__ == "SSLCertVerificationError"
-            raise self._api_error("cannot reach %s: %s" % (self.url, err), retry=not refused)
+            raise Exception("cannot reach %s: %s" % (self.url, err))
         sock.settimeout(TIMEOUT)
-        data, plain, size, seen = [], [], 0, False
+        data = []
         try:
             with response:
                 if response.status >= 300:
-                    retry = response.status == 429 or response.status >= 500
-                    raise self._api_error("HTTP %s: %s" % (response.status, self._describe(response.read())), retry=retry)
+                    raise Exception("HTTP %s: %s" % (response.status, response.read().decode("utf-8", "replace")))
                 for line in self._body_lines(response):
                     if line.startswith("data:"):
                         data.append(line[5:].lstrip(" "))
-                    elif line:
-                        if not seen and size < self.WRITE_BUF_LIMIT:
-                            plain.append(line)
-                            size = size + len(line)
                     elif data:
                         payload = "\n".join(data)
                         data = []
@@ -859,33 +839,19 @@ class Client:
                         event = JsonObject.parse(payload)
                         if event is None:
                             continue
-                        seen = True
                         if self.wire == "completions":
                             for event in self._chat(event) or []:
                                 yield event
                             continue
                         yield event
         except (OSError, http.client.HTTPException) as err:
-            raise self._api_error("connection lost mid-stream: %s" % err, retry=True)
+            raise Exception("connection lost mid-stream: %s" % err)
         finally:
             connection.close()
-        reply = None if seen else JsonObject.parse("\n".join(plain))
-        if reply is None:
-            return
-        if isinstance(reply.get("error"), dict):
-            raise self._api_error(self._describe(reply))
-        if isinstance(reply.get("output"), list):
-            for item in reply["output"]:
-                if isinstance(item, dict) and item.get("type") == "message":
-                    yield {"type": "response.output_item.added", "item": {"type": "message"}}
-                    for part in item.get("content") or []:
-                        if isinstance(part, dict) and part.get("text"):
-                            yield {"type": "response.output_text.delta", "delta": part["text"]}
-            yield {"type": "response.completed", "response": dict(reply)}
 
     def _chat(self, chunk):
         if isinstance(chunk.get("error"), dict):
-            raise self._api_error(self._describe(chunk))
+            raise Exception(str(chunk))
         choices = chunk.get("choices") or []
         if not choices:
             return []
@@ -919,8 +885,7 @@ class Client:
         messages = [{"role": "system", "content": body["instructions"]}] + self._chat_messages(body["input"])
         tools = [{"type": "function", "function": {key: tool[key] for key in ("name", "description", "parameters")}}
                  for tool in body["tools"]]
-        return {"model": body["model"], "messages": messages, "tools": tools, "stream": True,
-                "stream_options": {"include_usage": True}}
+        return {"model": body["model"], "messages": messages, "tools": tools, "stream": True}
 
     def _chat_messages(self, items):
         messages = []
@@ -964,29 +929,12 @@ class Client:
                 arguments = block.pop("partial_json", "") or json.dumps(block.get("input") or {})
                 block["input"] = dict(JsonObject.parse(arguments) or {})
                 output.append({"type": "function_call", "call_id": block["id"], "name": block["name"], "arguments": arguments})
-        return {"output": output, "status": "completed"}
+        return {"output": output}
 
     def _body_lines(self, response):
         for raw in iter(response.readline, b""):
             yield raw.decode("utf-8", "replace").rstrip("\r\n")
         yield ""
-
-    def _api_error(self, message, retry=False):
-        err = Exception(message)
-        err.retry = retry
-        return err
-
-    def _describe(self, error):
-        if isinstance(error, bytes):
-            try:
-                error = json.loads(error)
-            except ValueError:
-                return error.decode("utf-8", "replace").strip() or "no detail"
-        if isinstance(error, dict):
-            error = error.get("error", error)
-            if isinstance(error, dict):
-                return "%s: %s" % (error.get("code") or error.get("type") or "error", error.get("message", ""))
-        return str(error or "no detail")
 
 
 class Agent:
@@ -1039,7 +987,7 @@ Memories:
     def _complete(self):
         body = {"model": self.model, "instructions": self.system, "input": self.history, "tools": TOOLS, "stream": True}
         try:
-            return self.client.respond(body)
+            return self.client._attempt(body)
         finally:
             terminal.end_stream("\n")
 
