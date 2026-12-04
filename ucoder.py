@@ -749,6 +749,9 @@ class Files:
 
 class Client:
     ANTHROPIC_VERSION, MAX_TOKENS, CONNECT_TIMEOUT = "2023-06-01", 64000, 20.0
+    STOPS = {None: "done", "end_turn": "done", "stop_sequence": "done", "stop": "done", "completed": "done",
+             "tool_use": "tools", "tool_calls": "tools", "max_tokens": "cut", "length": "cut", "max_output_tokens": "cut",
+             "model_context_window_exceeded": "cut", "incomplete": "cut"}
 
     def __init__(self, url, auth=None):
         self.url, self.wire = url, url.rsplit("/", 1)[-1]
@@ -765,7 +768,7 @@ class Client:
             body = self._chat_request(body)
             texts, slots, order, thinking = [], {}, [], False
         elif self.wire == "messages":
-            body, blocks = self._messages_request(body), []
+            body, blocks, reason = self._messages_request(body), [], None
         for event in self._events(body):
             kind = event.get("type", "")
             if self.wire == "messages":
@@ -780,10 +783,10 @@ class Client:
                             block[key] = block.get(key, "") + value
                     if "text" in event["delta"]:
                         terminal.stream({"type": "response.output_text.delta", "delta": event["delta"]["text"]})
-                elif kind == "message_delta" and event["delta"].get("stop_reason") == "refusal":
-                    raise Exception("the model declined the request (stop_reason: refusal)")
+                elif kind == "message_delta":
+                    reason = event["delta"].get("stop_reason")
                 elif kind == "message_stop":
-                    return self._messages_output(blocks)
+                    return self._finish(self._messages_output(blocks), reason)
                 elif kind == "error":
                     raise Exception(str(event))
                 continue
@@ -799,7 +802,7 @@ class Client:
                         if slot["name"] or slot["arguments"]:
                             output.append({"type": "function_call", "call_id": slot["call_id"] or "call_%s" % index,
                                            "name": slot["name"], "arguments": slot["arguments"] or "{}"})
-                    return {"output": output}
+                    return self._finish(output, event["reason"])
                 if kind == "response.output_item.added":
                     if thinking:
                         continue
@@ -807,14 +810,20 @@ class Client:
                 texts.append(event.get("delta", ""))
                 terminal.stream(event)
                 continue
-            if kind == "response.completed":
-                return event["response"]
+            if kind in ("response.completed", "response.incomplete"):
+                details = event["response"].get("incomplete_details") or {}
+                return self._finish(event["response"].get("output") or [], details.get("reason") or kind.rpartition(".")[2])
             if kind == "response.failed":
                 raise Exception(str(event["response"].get("error")))
             if kind == "error":
                 raise Exception(str(event))
             terminal.stream(event)
         raise Exception("the stream ended before the response completed")
+
+    def _finish(self, output, reason):
+        if reason not in self.STOPS:
+            raise Exception("the model stopped the response: %s" % reason)
+        return {"output": output, "stop": self.STOPS[reason]}
 
     def _events(self, body):
         connection = self.connection(self.host, timeout=self.CONNECT_TIMEOUT)
@@ -863,14 +872,14 @@ class Client:
         for index, call in enumerate(delta.get("tool_calls") or []):
             function = call.get("function") or {}
             if function.get("name") or function.get("arguments"):
-                events.append({"type": "chat.tool", "index": index, "call_id": call.get("id") or "",
+                events.append({"type": "chat.tool", "index": call.get("index", index), "call_id": call.get("id") or "",
                                "name": function.get("name") or "", "arguments": function.get("arguments") or ""})
         if delta.get("content"):
             events.append({"type": "response.output_text.delta", "delta": delta["content"]})
         if delta.get("reasoning") or delta.get("reasoning_content"):
             events.append({"type": "response.output_item.added", "item": {"type": "reasoning"}})
         if choice.get("finish_reason"):
-            events.append({"type": "chat.done", "response": dict(chunk)})
+            events.append({"type": "chat.done", "reason": choice["finish_reason"]})
         return events
 
     def _slot(self, slots, order, event):
@@ -924,7 +933,7 @@ class Client:
                 "messages": messages, "stream": True}
 
     def _messages_output(self, blocks):
-        output = [{"type": "blocks", "content": blocks}]
+        output = [{"type": "blocks", "content": blocks}] if blocks else []
         for block in blocks:
             if block["type"] == "text":
                 output.append({"type": "message", "content": [{"type": "output_text", "text": block["text"]}]})
@@ -932,7 +941,7 @@ class Client:
                 arguments = block.pop("partial_json", "") or json.dumps(block.get("input") or {})
                 block["input"] = dict(JsonObject.parse(arguments) or {})
                 output.append({"type": "function_call", "call_id": block["id"], "name": block["name"], "arguments": arguments})
-        return {"output": output}
+        return output
 
     def _body_lines(self, response):
         for raw in iter(response.readline, b""):
@@ -952,6 +961,14 @@ the work. When the task is done and verified, reply without a tool call with a s
 
 Memories:
 {memories}"""
+    RETRIES = 3
+    TEXT_CALL = re.compile(r'"name"\s*:\s*"(?:%s)"' % "|".join([tool["name"] for tool in TOOLS]))
+    PROBLEMS = {"cut": ("the reply was cut off at the output limit", "Your reply was cut off at the output token limit. "
+                        "Continue from where it stopped, in shorter steps."),
+                "tools": ("the tool call was malformed and did not run", "Your tool call was not received as a structured "
+                          "tool call, so it did not run. Call the tool again with a JSON object of arguments."),
+                "empty": ("the reply was empty", "Your reply was empty. Continue the task, or reply with a short summary "
+                          "if it is done.")}
 
     def __init__(self, client, shell, model):
         self.client = client
@@ -966,13 +983,29 @@ Memories:
     def run_turn(self, text):
         self._answer_open_calls("error: interrupted by user")
         self._say("user", text)
+        retries = self.RETRIES
         while True:
             response = self._complete()
-            calls = self._record(response.get("output") or [])
-            if not calls:
-                return
+            calls = self._record(response["output"])
             for call in calls:
                 self._run_call(call)
+            if calls:
+                retries = self.RETRIES
+                continue
+            problem = self._problem(response["stop"])
+            if problem:
+                terminal.warn(problem[0])
+            if not problem or not retries:
+                return
+            retries -= 1
+            self._say("user", problem[1])
+
+    def _problem(self, stop):
+        last = self.history[-1]
+        text = last["content"][0]["text"] if last.get("role") == "assistant" else ""
+        if stop == "done":
+            stop = "tools" if self.TEXT_CALL.search(text) else "done" if text else "empty"
+        return self.PROBLEMS.get(stop)
 
     def _say(self, role, text):
         kind = "input_text" if role == "user" else "output_text"
