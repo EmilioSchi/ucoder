@@ -130,7 +130,7 @@ def interruptible(fn):
 
 class Terminal:
     RESET, BOLD, BLUE, YELLOW, CLEAR = "\033[0m", "\033[1m", "\033[34m", "\033[33m", "\033[H\033[2J"
-    RED, MAGENTA, ORANGE, GREY = "\033[31m", "\033[35m", "\033[38;5;208m", "\033[38;5;244m"
+    RED, GREEN, MAGENTA, ORANGE, GREY = "\033[31m", "\033[32m", "\033[35m", "\033[38;5;208m", "\033[38;5;244m"
     MASCOT = (" █▜██▜", " ▜███▛", "▝▝▝ ▝▝")
     FILE_TOOLS = ("read", "replace", "insert", "delete")
     CALL_CHARS, ECHO_CHARS, RESULT_CHARS, PATH_CHARS = 500, 500, 300, 40
@@ -213,8 +213,8 @@ class Terminal:
             self.write(self.emphasis(self.wrap("", True)) + line)
         self.bold, self.word, self.column = False, "", 0
 
-    def tool_call(self, name, args):
-        colour = self.ORANGE if name in self.FILE_TOOLS else self.BLUE
+    def tool_call(self, name, args, colour=None):
+        colour = colour or (self.ORANGE if name in self.FILE_TOOLS else self.BLUE)
         if name == "memory":
             name, colour = "memorize" if args.get("write") else "remember", self.YELLOW
             args = {"file_path": args.get("write") or args.get("read") or ""}
@@ -237,8 +237,8 @@ class Terminal:
         colour = self.RED if result.startswith("error:") else self.GREY
         self.line("  └  " + self.clip(lines[0], self.RESULT_CHARS, "" if more else "…") + more, colour)
 
-    def tool_output(self, line, *codes):
-        self.write(self.paint("  │  ", self.GREY) + self.paint(self.clip(line, self.ECHO_CHARS), *codes) + "\n")
+    def tool_output(self, line, *codes, limit=ECHO_CHARS):
+        self.write(self.paint("  │  ", self.GREY) + self.paint(self.clip(line, limit), *codes) + "\n")
 
 
 terminal = Terminal()
@@ -247,6 +247,7 @@ terminal = Terminal()
 class Store:
     HISTORY_LIMIT, SUMMARY_CHARS = 1000, 160
     EDITOR, COMPOSE_KEY, NEWLINE, ERASE_ABOVE = "vim", r'"\C-g": "\C-e\t\n"', "↵", "\033[A\r\033[K"
+    SWITCH_KEY, SWITCH_MARK = r"\e[Z", "\u200b"
 
     def __init__(self, cwd):
         os.makedirs(os.path.join(cwd, ".ucoder"), exist_ok=True)
@@ -255,6 +256,7 @@ class Store:
                               "(name TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL, content BLOB NOT NULL);"
                               "CREATE TABLE IF NOT EXISTS history (line TEXT);")
         self.last = (self.db.execute("SELECT line FROM history ORDER BY rowid DESC").fetchone() or (None,))[0]
+        self.command_mode, self.draft_message = False, ""
         self.readline = self._import_readline()
         for name, content in self.db.execute("SELECT name, content FROM memory WHERE typeof(content) = 'text'").fetchall():
             self.db.execute("UPDATE memory SET content = ? WHERE name = ?", (self._deflate(content), name))
@@ -296,21 +298,28 @@ class Store:
     @interruptible
     def ask(self):
         terminal.separator()
-        prompt = terminal.paint("❯ ", terminal.BOLD, terminal.BLUE)
-        if self.readline is not None:
-            prompt = re.sub("(\x1b\\[[0-9;]*[A-Za-z])", "\x01\\1\x02", prompt)
-        line = input(prompt)
+        while True:
+            line = input(self._prompt())
+            if not line.endswith(self.SWITCH_MARK):
+                break
+            self.draft_message = line[:-len(self.SWITCH_MARK)]
+            self.command_mode = not self.command_mode
+            terminal.write(self.ERASE_ABOVE)
         while line.endswith("\t"):
             line = self._compose(line[:-1].replace(self.NEWLINE, "\n"))
             if not line:
                 terminal.write(self.ERASE_ABOVE)
-                line = input(prompt)
+                line = input(self._prompt())
         line = line.replace("\n", self.NEWLINE)
         if line.strip() and line != self.last:
             self.last = line
             self._remember(line)
         terminal.separator()
         return line.replace(self.NEWLINE, "\n").strip()
+
+    def _prompt(self):
+        prompt = terminal.paint("$ " if self.command_mode else "❯ ", terminal.BOLD, terminal.BLUE)
+        return re.sub("(\x1b\\[[0-9;]*[A-Za-z])", "\x01\\1\x02", prompt) if self.readline is not None else prompt
 
     def _compose(self, draft):
         with tempfile.NamedTemporaryFile("w", prefix="ucoder-input-", suffix=".md", delete_on_close=False) as handle:
@@ -337,13 +346,20 @@ class Store:
     @guard
     def _fill_readline(self, readline):
         readline.parse_and_bind(self.COMPOSE_KEY)
+        readline.parse_and_bind(r'"%s": "\C-e%s\n"' % (self.SWITCH_KEY, self.SWITCH_MARK))
         readline.parse_and_bind("set enable-bracketed-paste on")
         readline.parse_and_bind("set horizontal-scroll-mode off")
         readline.set_auto_history(False)
+        readline.set_startup_hook(self._restore)
         readline.set_history_length(self.HISTORY_LIMIT)
         readline.clear_history()
         for (line,) in self.db.execute("SELECT line FROM history ORDER BY rowid"):
             readline.add_history(line.replace("\n", self.NEWLINE))
+
+    def _restore(self):
+        if self.draft_message:
+            self.readline.insert_text(self.draft_message)
+            self.draft_message = ""
 
 
 class JsonObject(dict):
@@ -383,7 +399,7 @@ class Shell:
         self.spawned = {}
         self.logs = tempfile.TemporaryDirectory(prefix="ucoder-", ignore_cleanup_errors=True)
 
-    def run(self, args):
+    def run(self, args, full=False):
         cmd = args.text("cmd") or args.text("command") or args.required("cmd")
         if args.text("cwd"):
             path = os.path.abspath(os.path.join(self.cwd, os.path.expanduser(args.text("cwd"))))
@@ -395,7 +411,7 @@ class Shell:
             result, self.status = self._spawn(cmd), "Running in the background"
         else:
             self.status = None
-            result = self._foreground(cmd, args.positive_int("timeout", TIMEOUT))
+            result = self._foreground(cmd, args.positive_int("timeout", TIMEOUT), full)
         return "\n\n".join([result] + finished + self._reap())
 
     def close(self):
@@ -403,13 +419,13 @@ class Shell:
             self._kill(proc)
         self.logs.cleanup()
 
-    def _foreground(self, cmd, timeout):
+    def _foreground(self, cmd, timeout, full):
         proc, log = self._start(cmd, "run-")
         start = time.monotonic()
         killed = ""
         try:
             with open(log, "rb") as handle:
-                output = CommandOutput(handle)
+                output = CommandOutput(handle, full)
                 while proc.poll() is None and not killed:
                     output.echo()
                     if time.monotonic() - start >= timeout:
@@ -478,18 +494,19 @@ class Shell:
 class CommandOutput:
     MAX_OUTPUT, ECHO_LINES = 30_000, 6
 
-    def __init__(self, handle):
+    def __init__(self, handle, full=False):
         self.handle = handle
         self.echoed = 0
+        self.lines, self.chars = (sys.maxsize, sys.maxsize) if full else (self.ECHO_LINES, terminal.ECHO_CHARS)
 
     @guard
     def echo(self, final=False):
-        while self.echoed < self.ECHO_LINES:
+        while self.echoed < self.lines:
             line = self.handle.readline()
             if not line or not final and not line.endswith(b"\n"):
                 return self.handle.seek(-len(line), os.SEEK_CUR)
             self.echoed = self.echoed + 1
-            terminal.tool_output(line.decode("utf-8", "replace").rstrip("\r\n"))
+            terminal.tool_output(line.decode("utf-8", "replace").rstrip("\r\n"), limit=self.chars)
 
     def text(self):
         self.echo(True)
@@ -829,12 +846,11 @@ class Client:
         connection = self.connection(self.host, timeout=self.CONNECT_TIMEOUT)
         try:
             connection.request("POST", "/" + self.path, json.dumps(body).encode(), self.headers)
-            sock = connection.sock
+            connection.sock.settimeout(TIMEOUT)
             response = connection.getresponse()
         except (OSError, http.client.HTTPException) as err:
             connection.close()
             raise Exception("cannot reach %s: %s" % (self.url, err))
-        sock.settimeout(TIMEOUT)
         data = []
         try:
             with response:
@@ -980,11 +996,11 @@ Memories:
         self.history = []
 
     @interruptible
-    def run_turn(self, text):
+    def run_turn(self, text, reply=True):
         self._answer_open_calls("error: interrupted by user")
         self._say("user", text)
         retries = self.RETRIES
-        while True:
+        while reply:
             response = self._complete()
             calls = self._record(response["output"])
             for call in calls:
@@ -1130,11 +1146,19 @@ def main(argv=None):
             if not line:
                 continue
             try:
-                if agent.run_turn(line):
+                if agent.store.command_mode:
+                    terminal.tool_call(SHELL, JsonObject(cmd=line), terminal.GREEN)
+                    output = shell.run(JsonObject(cmd=line), True)
+                    terminal.tool_result(shell.status or output)
+                    line = ("The command below was run directly by the user in the coding agent, not sent to you as a "
+                            "request, and its output went straight to the user. It is recorded here as context for "
+                            "later messages: do not respond to it unless the user asks.\n$ %s\n%s" % (line, output))
+                if agent.run_turn(line, not agent.store.command_mode):
                     terminal.warn("interrupted")
             except Exception as err:
                 terminal.error(err)
             terminal.write("\n")
+            agent.store.command_mode = False
         return EX_OK
     except Exception as err:
         terminal.error(err)

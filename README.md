@@ -27,6 +27,7 @@ Inspired from [nanocode](https://github.com/1rgs/nanocode) by [1rgs](https://git
 |-----|--------|
 | `Ctrl+C` | Interrupt the running turn; at the prompt, quit (as does `Ctrl+D`) |
 | `Ctrl+G` | Open the current input in `$EDITOR` (vim by default); save and quit to send |
+| `Shift+Tab` | Switch to command mode (`$`): run a shell command; the output is kept as context for the model |
 | `Ctrl+U` / `Ctrl+K` | Delete to start / end of line |
 | `Ctrl+W` | Delete previous word |
 | `Ctrl+A` / `Ctrl+E` | Jump to start / end of line |
